@@ -75,10 +75,12 @@ onAuthStateChanged(auth, (user) => {
         if(isGuestMode) alert("Logged in as GUEST. Displaying dummy data. Saving or updating is disabled.");
         loadSettings(); 
         loadTenants(); 
+        Router.start();
     } else {
         loginScreen.classList.remove('hidden-login');
         mainContent.style.display = 'none';
         sidebar.style.display = 'none';
+        Router.stop();
     }
 });
 
@@ -141,6 +143,145 @@ if(linkSettings) {
 if(closeModal) { closeModal.addEventListener('click', () => { historyModal.classList.add('hidden'); }); }
 if(closeEditModal) { closeEditModal.addEventListener('click', () => { editModal.classList.add('hidden'); }); }
 if(closeDueModal) { closeDueModal.addEventListener('click', () => { dueModal.classList.add('hidden'); }); }
+
+/* =====================================================
+   ROUTER — gives every page and modal its own URL
+   so the browser Back / Forward buttons work.
+     #/dashboard            #/add-tenant        #/tenant-list
+     #/collect-rent         #/collect-advance   #/settings
+     #/tenant-list/history  (payment history modal open)
+     #/tenant-list/history/due   (pay-due modal on top of it)
+     #/tenant-list/edit     (edit tenant modal open)
+   The existing click handlers still do the real work of showing a page;
+   the router only records each move in the browser history.
+   ===================================================== */
+const Router = (function () {
+    const routes = {
+        'dashboard': linkDashboard,
+        'add-tenant': linkAddTenant,
+        'tenant-list': linkTenantList,
+        'collect-rent': linkCollectRent,
+        'collect-advance': linkCollectAdvance,
+        'settings': linkSettings
+    };
+    const modalMap = { history: historyModal, edit: editModal, due: dueModal };
+    const BASE_TITLE = 'Tenant Management System';
+
+    let currentPage = 'dashboard';
+    let modalStack = [];       // names of open modals, bottom to top
+    let loggedIn = false;
+    let applying = false;      // true while the router itself is clicking a link
+    let returnTo = null;       // page asked for in the URL before sign-in (deep link)
+
+    const urlFor = () => '#/' + currentPage + modalStack.map(n => '/' + n).join('');
+    const parseHash = () => {
+        const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+        return { page: parts[0], modals: parts.slice(1) };
+    };
+    const isOpen = (el) => !!el && !el.classList.contains('hidden');
+
+    function setTitle(key) {
+        const link = routes[key];
+        const t = link && link.dataset.title;
+        document.title = t ? t + ' · ' + BASE_TITLE : BASE_TITLE;
+    }
+
+    // A sidebar / quick-action click -> record a new history entry
+    Object.entries(routes).forEach(([key, link]) => {
+        if (!link) return;
+        link.addEventListener('click', () => {
+            currentPage = key;
+            modalStack = [];
+            setTitle(key);
+            if (applying || !loggedIn) return;
+            if (location.hash !== urlFor()) history.pushState(null, '', urlFor());
+        });
+    });
+
+    // A modal opened -> push an entry; a modal closed -> step back one entry
+    const wasOpen = {};
+    Object.entries(modalMap).forEach(([name, el]) => { wasOpen[name] = isOpen(el); });
+
+    const modalObserver = new MutationObserver(() => {
+        Object.entries(modalMap).forEach(([name, el]) => {
+            const open = isOpen(el);
+            if (open === wasOpen[name]) return;
+            wasOpen[name] = open;
+            if (open) {
+                modalStack.push(name);
+                history.pushState(null, '', urlFor());
+            } else {
+                const i = modalStack.lastIndexOf(name);
+                if (i === -1) return;
+                modalStack.splice(i, 1);
+                history.back();
+            }
+        });
+    });
+    Object.values(modalMap).forEach(el => {
+        if (el) modalObserver.observe(el, { attributes: true, attributeFilter: ['class'] });
+    });
+
+    // Back / Forward / manual edit of the address bar
+    window.addEventListener('popstate', () => {
+        if (!loggedIn) return;
+        const { page, modals } = parseHash();
+        const key = routes[page] ? page : 'dashboard';
+
+        if (key !== currentPage) {
+            applying = true;
+            routes[key].click();
+            applying = false;
+        }
+
+        // Close every modal the URL no longer lists (state is synced right away
+        // so the observer above does not call history.back() a second time).
+        Object.entries(modalMap).forEach(([name, el]) => {
+            if (el && isOpen(el) && !modals.includes(name)) el.classList.add('hidden');
+            wasOpen[name] = isOpen(el);
+        });
+        modalStack = modalStack.filter(n => isOpen(modalMap[n]));
+
+        // URL names a modal that is not open (e.g. Forward onto it): tidy the URL
+        if (location.hash !== urlFor()) history.replaceState(null, '', urlFor());
+    });
+
+    return {
+        // called when a user is signed in
+        start() {
+            loggedIn = true;
+            let { page } = parseHash();
+            if (!routes[page] && returnTo) page = returnTo;
+            returnTo = null;
+            const key = routes[page] ? page : 'dashboard';
+            if (key !== currentPage) {
+                applying = true;
+                routes[key].click();
+                applying = false;
+            }
+            modalStack = [];
+            setTitle(key);
+            // replace (not push) so the login screen never sits in the Back stack
+            history.replaceState(null, '', urlFor());
+        },
+        // called when the user is signed out
+        stop() {
+            // Opened a link like /#/settings while signed out: remember it for after login.
+            // After an explicit logout (loggedIn was true) start fresh on the dashboard.
+            const wasLoggedIn = loggedIn;
+            const { page } = parseHash();
+            returnTo = (!wasLoggedIn && routes[page]) ? page : null;
+            loggedIn = false;
+            modalStack = [];
+            Object.entries(modalMap).forEach(([name, el]) => {
+                if (el) el.classList.add('hidden');
+                wasOpen[name] = false;
+            });
+            history.replaceState(null, '', '#/login');
+            document.title = 'Sign in · ' + BASE_TITLE;
+        }
+    };
+})();
 
 function checkGuest() {
     if(isGuestMode) {
