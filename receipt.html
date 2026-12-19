@@ -85,15 +85,19 @@
         .meter-card h3 { font-size: 12px; font-weight: 500; color: var(--ink-muted); margin-bottom: 12px; }
         .meter-card img { width: 100%; border-radius: 4px; display: block; background: #fff; }
 
+        .actions { display: flex; flex-direction: column; align-items: center; gap: 8px; }
         .btn-download {
-            height: 40px; padding: 0 20px;
-            border: 1px solid rgba(237,238,240,.14); border-radius: 8px;
-            background: transparent; color: #ececee;
-            font: inherit; font-size: 14px; font-weight: 500;
+            display: inline-flex; align-items: center; gap: 8px;
+            height: 44px; padding: 0 22px;
+            border: 1px solid #ececee; border-radius: 8px;
+            background: #ececee; color: #121315;
+            font: inherit; font-size: 14px; font-weight: 600;
             cursor: pointer;
             transition: background-color .12s var(--ease);
         }
-        .btn-download:hover { background: #1d1f22; }
+        .btn-download svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+        .btn-download:hover { background: #ffffff; }
+        .actions .hint { font-size: 12px; color: #a5a7ad; text-align: center; max-width: 320px; }
         .btn-download:active { transform: scale(.98); }
         .btn-download:focus-visible { outline: 2px solid #5fb98a; outline-offset: 2px; }
         .foot { font-size: 12px; color: #6f7279; }
@@ -104,9 +108,17 @@
         @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
 
         @media print {
-            body { background: #fff !important; padding: 0; }
-            .actions, .foot { display: none !important; }
-            .receipt-card { box-shadow: none; background: #fff; }
+            @page { size: A4; margin: 16mm; }
+            body { background: #fff !important; color: #000; padding: 0; display: block; min-height: 0; }
+            .actions, .foot, .loader { display: none !important; }
+            .receipt-card {
+                max-width: 380px; margin: 0 auto;
+                box-shadow: none; background: #fff;
+                border: 1px solid #ccc; border-radius: 4px;
+                animation: none;
+                -webkit-print-color-adjust: exact; print-color-adjust: exact;
+                break-inside: avoid;
+            }
             .receipt-card::after { display: none; }
         }
     </style>
@@ -135,7 +147,13 @@
         </div>
     </div>
 
-    <div class="actions"><button class="btn-download" onclick="window.print()">Print or save as PDF</button></div>
+    <div class="actions">
+        <button type="button" class="btn-download" onclick="window.print()">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Download / Save as PDF
+        </button>
+        <p class="hint">In the print window, choose "Save as PDF" as the printer.</p>
+    </div>
     <p class="foot">Verified from the Shiraji Villa ledger</p>
 
     <script type="module" src="receipt.js"></script>
