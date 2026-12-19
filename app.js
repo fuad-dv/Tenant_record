@@ -1,6 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
-import { getFirestore, collection, addDoc, getDocs, query, where, doc, updateDoc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js"; 
+import { getFirestore, collection, addDoc, getDocs, query, where, doc, updateDoc, getDoc, setDoc, orderBy, limit, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
 import { getAuth, signInWithEmailAndPassword, signInAnonymously, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
+import { receiptUrl, DEFAULT_CONTACT, DEFAULT_TEMPLATES, SMS_LOG_TYPE, ADVANCE_MONTH_LABEL, initSms, openSmsComposer, refreshNoticePage, composeSmsMessage, formatMonth } from "./sms.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAih5VqemWBx7hrY3DKmqrHnP4zEcMs1pY", 
@@ -16,7 +17,16 @@ const db = getFirestore(app);
 const auth = getAuth(app); 
 
 let globalPropertyName = "PROPERTY NAME";
+let globalContactNumber = DEFAULT_CONTACT;
+let globalSmsTemplates = { ...DEFAULT_TEMPLATES };
 let isGuestMode = false;
+
+// Tenants already read from Firestore, by id (used for SMS phone lookups)
+const tenantCache = new Map();
+// Records shown in the open payment-history modal, by record id
+let historyRecordMap = new Map();
+// Outstanding dues per tenant id: { total, rentDue, rentMonths: [], advanceDue }
+let dueSummary = new Map();
 
 const loginScreen = document.getElementById('login-screen');
 const loginForm = document.getElementById('login-form');
@@ -31,14 +41,16 @@ const linkAddTenant = document.getElementById('link-add-tenant');
 const linkTenantList = document.getElementById('link-tenant-list');
 const linkCollectRent = document.getElementById('link-collect-rent');
 const linkCollectAdvance = document.getElementById('link-collect-advance'); 
-const linkSettings = document.getElementById('link-settings'); 
+const linkSettings = document.getElementById('link-settings');
+const linkSendSms = document.getElementById('link-send-sms');
 
 const secDashboard = document.getElementById('sec-dashboard');
 const secAddTenant = document.getElementById('sec-add-tenant');
 const secTenantList = document.getElementById('sec-tenant-list');
 const secCollectRent = document.getElementById('sec-collect-rent');
 const secCollectAdvance = document.getElementById('sec-collect-advance'); 
-const secSettings = document.getElementById('sec-settings'); 
+const secSettings = document.getElementById('sec-settings');
+const secSendSms = document.getElementById('sec-send-sms');
 
 const tenantForm = document.getElementById('tenant-form');
 const rentForm = document.getElementById('rent-form');
@@ -127,6 +139,7 @@ function hideAllSections() {
     secCollectRent.classList.remove('active'); secCollectRent.classList.add('hidden');
     if(secCollectAdvance) { secCollectAdvance.classList.remove('active'); secCollectAdvance.classList.add('hidden'); }
     if(secSettings) { secSettings.classList.remove('active'); secSettings.classList.add('hidden'); }
+    if(secSendSms) { secSendSms.classList.remove('active'); secSendSms.classList.add('hidden'); }
 }
 
 linkDashboard.addEventListener('click', () => { hideAllSections(); secDashboard.classList.remove('hidden'); secDashboard.classList.add('active'); loadTenants(); });
@@ -139,6 +152,9 @@ if(linkCollectAdvance) {
 if(linkSettings) {
     linkSettings.addEventListener('click', () => { hideAllSections(); secSettings.classList.remove('hidden'); secSettings.classList.add('active'); });
 }
+if(linkSendSms) {
+    linkSendSms.addEventListener('click', () => { hideAllSections(); secSendSms.classList.remove('hidden'); secSendSms.classList.add('active'); refreshNoticePage(); });
+}
 
 if(closeModal) { closeModal.addEventListener('click', () => { historyModal.classList.add('hidden'); }); }
 if(closeEditModal) { closeEditModal.addEventListener('click', () => { editModal.classList.add('hidden'); }); }
@@ -149,6 +165,7 @@ if(closeDueModal) { closeDueModal.addEventListener('click', () => { dueModal.cla
    so the browser Back / Forward buttons work.
      #/dashboard            #/add-tenant        #/tenant-list
      #/collect-rent         #/collect-advance   #/settings
+     #/send-sms             (Send SMS / Notice page)
      #/tenant-list/history  (payment history modal open)
      #/tenant-list/history/due   (pay-due modal on top of it)
      #/tenant-list/edit     (edit tenant modal open)
@@ -162,8 +179,12 @@ const Router = (function () {
         'tenant-list': linkTenantList,
         'collect-rent': linkCollectRent,
         'collect-advance': linkCollectAdvance,
-        'settings': linkSettings
+        'settings': linkSettings,
+        'send-sms': linkSendSms
     };
+    // The "Send SMS to tenant" card (#sms-modal) is deliberately not tracked here:
+    // it opens right after the Pay Due modal closes, and that close already
+    // triggers history.back(), which would immediately close the SMS card again.
     const modalMap = { history: historyModal, edit: editModal, due: dueModal };
     const BASE_TITLE = 'Tenant Management System';
 
@@ -291,18 +312,42 @@ function checkGuest() {
     return false;
 }
 
+// Settings field id -> key in settings/config.smsTemplates
+const TEMPLATE_FIELDS = {
+    'setting-tpl-rent': 'rent',
+    'setting-tpl-advance': 'advance',
+    'setting-tpl-paydue': 'payDue',
+    'setting-tpl-reminder': 'reminder'
+};
+
+function fillSettingsForm() {
+    const nameInput = document.getElementById('setting-property-name');
+    if (nameInput && globalPropertyName !== "PROPERTY NAME") nameInput.value = globalPropertyName;
+    const contactInput = document.getElementById('setting-contact-number');
+    if (contactInput) contactInput.value = globalContactNumber;
+    Object.entries(TEMPLATE_FIELDS).forEach(([id, key]) => {
+        const el = document.getElementById(id);
+        if (el) el.value = globalSmsTemplates[key];
+    });
+}
+
 async function loadSettings() {
     try {
         const docRef = doc(db, "settings", "config");
         const docSnap = await getDoc(docRef);
         if (docSnap.exists()) {
-            globalPropertyName = docSnap.data().propertyName;
-            if(document.getElementById('setting-property-name')) {
-                document.getElementById('setting-property-name').value = globalPropertyName;
-            }
+            const data = docSnap.data();
+            globalPropertyName = data.propertyName || globalPropertyName;
+            globalContactNumber = data.contactNumber || DEFAULT_CONTACT;
+            const saved = data.smsTemplates || {};
+            globalSmsTemplates = {};
+            Object.keys(DEFAULT_TEMPLATES).forEach(key => {
+                globalSmsTemplates[key] = saved[key] && saved[key].trim() ? saved[key] : DEFAULT_TEMPLATES[key];
+            });
             if (window.UI) window.UI.setProperty(globalPropertyName);
         }
     } catch (error) {}
+    fillSettingsForm();
 }
 
 if (settingsForm) {
@@ -312,12 +357,255 @@ if (settingsForm) {
         const submitBtn = settingsForm.querySelector('button[type="submit"]');
         submitBtn.innerText = "Saving...";
         const newName = document.getElementById('setting-property-name').value;
+        const contactInput = document.getElementById('setting-contact-number');
+        const newContact = (contactInput && contactInput.value.trim()) || DEFAULT_CONTACT;
+        const newTemplates = {};
+        Object.entries(TEMPLATE_FIELDS).forEach(([id, key]) => {
+            const el = document.getElementById(id);
+            const value = el ? el.value.trim() : '';
+            newTemplates[key] = value || DEFAULT_TEMPLATES[key];
+        });
         try {
-            await setDoc(doc(db, "settings", "config"), { propertyName: newName }, { merge: true });
+            await setDoc(doc(db, "settings", "config"), {
+                propertyName: newName,
+                contactNumber: newContact,
+                smsTemplates: newTemplates
+            }, { merge: true });
             globalPropertyName = newName;
+            globalContactNumber = newContact;
+            globalSmsTemplates = newTemplates;
+            fillSettingsForm();
             if (window.UI) window.UI.setProperty(newName);
             alert("Settings saved successfully!");
-        } catch (error) {} finally { submitBtn.innerText = "Save Settings"; }
+        } catch (error) { alert("Failed to save settings!"); } finally { submitBtn.innerText = "Save settings"; }
+    });
+}
+
+const btnResetTemplates = document.getElementById('btn-reset-templates');
+if (btnResetTemplates) {
+    btnResetTemplates.addEventListener('click', () => {
+        Object.entries(TEMPLATE_FIELDS).forEach(([id, key]) => {
+            const el = document.getElementById(id);
+            if (el) el.value = DEFAULT_TEMPLATES[key];
+        });
+        window.UI.toast("Default templates restored. Press Save settings to keep them.", 'info');
+    });
+}
+
+/* =====================================================
+   SMS — wiring between the Firestore data here and sms.js
+   ===================================================== */
+function smsSettings() {
+    return { propertyName: globalPropertyName, contactNumber: globalContactNumber, templates: globalSmsTemplates };
+}
+
+// Tenant by id, from the cache or Firestore
+async function getTenantInfo(tenantId) {
+    if (tenantCache.has(tenantId)) return tenantCache.get(tenantId);
+    const snap = await getDoc(doc(db, "tenants", tenantId));
+    if (!snap.exists()) return null;
+    const tenant = { id: snap.id, ...snap.data() };
+    tenantCache.set(tenantId, tenant);
+    return tenant;
+}
+
+// All tenants for the Send SMS / Notice page
+async function getTenantsForSms() {
+    if (isGuestMode) {
+        return [
+            { id: 'demo1', name: 'Demo Tenant 1', phone: '01700000000', status: 'active' },
+            { id: 'demo2', name: 'Demo Tenant 2', phone: '01900000000', status: 'active' },
+            { id: 'demo3', name: 'Demo Tenant 3', phone: '01500000000', status: 'inactive' }
+        ];
+    }
+    const snap = await getDocs(collection(db, "tenants"));
+    const list = [];
+    snap.forEach(d => {
+        const tenant = { id: d.id, ...d.data() };
+        tenantCache.set(d.id, tenant);
+        list.push(tenant);
+    });
+    return list.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+// One sms_logs entry, written when the admin opens the SMS app / WhatsApp
+async function logSms(entry) {
+    if (isGuestMode) return;
+    await addDoc(collection(db, "sms_logs"), {
+        tenantId: entry.tenantId || null,
+        tenantName: entry.tenantName || '',
+        phone: entry.phone,
+        message: entry.message,
+        type: entry.type,
+        channel: entry.channel || 'sms',
+        status: 'opened',          // the app can't confirm delivery
+        timestamp: serverTimestamp(),
+        sentBy: auth.currentUser ? auth.currentUser.uid : null
+    });
+}
+
+async function getSmsLogs() {
+    if (isGuestMode) {
+        const now = Date.now();
+        return [
+            { type: 'payment', tenantName: 'Demo Tenant 1', phone: '+8801700000000', channel: 'sms', date: new Date(now - 3600e3),
+              message: 'ধন্যবাদ! আপনার December 2026 এর ভাড়া 9,000 টাকা গ্রহণ করা হয়েছে।\nইনভয়েস আইডি: INV-2026-0001' },
+            { type: 'announcement', tenantName: 'Demo Tenant 2', phone: '+8801900000000', channel: 'sms', date: new Date(now - 86400e3),
+              message: 'প্রিয় Demo Tenant 2, আগামীকাল সকাল 10টা থেকে 12টা পর্যন্ত পানি সরবরাহ বন্ধ থাকবে।' }
+        ];
+    }
+    const snap = await getDocs(query(collection(db, "sms_logs"), orderBy("timestamp", "desc"), limit(50)));
+    const logs = [];
+    snap.forEach(d => {
+        const data = d.data();
+        logs.push({ ...data, date: data.timestamp && data.timestamp.toDate ? data.timestamp.toDate() : null });
+    });
+    return logs;
+}
+
+// Show the "Send SMS to tenant" card after a payment was saved
+function offerPaymentSms(kind, tenant, data) {
+    if (!tenant) { alert("Payment saved, but the tenant could not be loaded for the SMS."); return; }
+    const message = composeSmsMessage(kind, { ...data, name: tenant.name }, smsSettings());
+    openSmsComposer({
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        phone: tenant.phone,
+        message,
+        type: SMS_LOG_TYPE[kind],
+        subtitle: data.invoice ? `Invoice ${data.invoice}` : ''
+    });
+}
+
+// Show the card pre-filled with the due reminder
+function offerReminderSms(tenant, monthLabel, due) {
+    if (!tenant) { alert("Tenant not found!"); return; }
+    const message = composeSmsMessage('reminder', { month: monthLabel, due, name: tenant.name }, smsSettings());
+    openSmsComposer({
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        phone: tenant.phone,
+        message,
+        type: SMS_LOG_TYPE.reminder,
+        subtitle: 'Due reminder'
+    });
+}
+
+// Due reminder from one history row
+window.sendDueReminder = async function(recordId) {
+    if(checkGuest()) return;
+    const record = historyRecordMap.get(recordId);
+    if (!record || !window.currentHistoryTenant) return;
+    try {
+        const tenant = await getTenantInfo(window.currentHistoryTenant.id);
+        const month = record.recordType === 'advance' ? ADVANCE_MONTH_LABEL : formatMonth(record.rentMonth);
+        offerReminderSms(tenant, month, record.dueAmount);
+    } catch (error) { alert("Failed to load tenant for the reminder!"); }
+}
+
+// Due reminder from the tenant list (all of this tenant's dues)
+async function remindTenant(tenantId) {
+    if(checkGuest()) return;
+    const summary = dueSummary.get(tenantId);
+    if (!summary) return;
+    const tenant = await getTenantInfo(tenantId);
+    if (summary.rentMonths.length) {
+        const months = Array.from(new Set(summary.rentMonths)).sort().map(formatMonth).join(', ');
+        offerReminderSms(tenant, months, summary.rentDue);
+    } else {
+        offerReminderSms(tenant, ADVANCE_MONTH_LABEL, summary.advanceDue);
+    }
+}
+
+// Outstanding dues per tenant, from rent and advance records
+async function fetchDueSummary() {
+    const map = new Map();
+    const [rentSnap, advSnap] = await Promise.all([
+        getDocs(collection(db, "rent_records")),
+        getDocs(collection(db, "advance_records"))
+    ]);
+    const add = (record, kind) => {
+        const due = Number(record.dueAmount || 0);
+        if (due <= 0 || !record.tenantId) return;
+        const entry = map.get(record.tenantId) || { total: 0, rentDue: 0, rentMonths: [], advanceDue: 0 };
+        entry.total += due;
+        if (kind === 'rent') { entry.rentDue += due; entry.rentMonths.push(record.rentMonth); }
+        else entry.advanceDue += due;
+        map.set(record.tenantId, entry);
+    };
+    rentSnap.forEach(d => add(d.data(), 'rent'));
+    advSnap.forEach(d => add(d.data(), 'advance'));
+    return map;
+}
+
+initSms({
+    isGuest: () => isGuestMode,
+    logSms,
+    getTenants: getTenantsForSms,
+    getSmsLogs,
+    getSettings: smsSettings
+});
+
+/* =====================================================
+   Public receipt copies (optional security step, see README)
+   public_receipts/{invoiceId} holds only what receipt.html shows:
+   tenant name and amounts, never phone, NID or tenantId.
+   ===================================================== */
+function publicReceiptData(type, record, tenantName) {
+    const data = {
+        invoiceId: record.invoiceId,
+        type,
+        tenantName: tenantName || 'Tenant',
+        dueAmount: Number(record.dueAmount || 0),
+        paymentDate: record.paymentDate || '',
+        updatedAt: serverTimestamp()
+    };
+    if (type === 'advance') {
+        data.advanceAmount = Number(record.advanceAmount || 0);
+    } else {
+        data.rentMonth = record.rentMonth || '';
+        data.paidAmount = Number(record.paidAmount || 0);
+        data.gasBill = record.gasBill !== undefined ? Number(record.gasBill) : 1080;
+    }
+    return data;
+}
+
+// Never throws: a missing copy only means receipt.html falls back to the old lookup
+async function writePublicReceipt(type, record, tenantName) {
+    if (isGuestMode || !record.invoiceId) return false;
+    try {
+        await setDoc(doc(db, "public_receipts", record.invoiceId), publicReceiptData(type, record, tenantName));
+        return true;
+    } catch (error) {
+        console.warn("public_receipts write failed", error);
+        return false;
+    }
+}
+
+const btnSyncReceipts = document.getElementById('btn-sync-receipts');
+if (btnSyncReceipts) {
+    btnSyncReceipts.addEventListener('click', async () => {
+        if(checkGuest()) return;
+        btnSyncReceipts.disabled = true;
+        btnSyncReceipts.innerText = "Publishing...";
+        let done = 0, failed = 0;
+        try {
+            const tenantNames = new Map();
+            (await getDocs(collection(db, "tenants"))).forEach(d => tenantNames.set(d.id, d.data().name));
+            const jobs = [];
+            (await getDocs(collection(db, "rent_records"))).forEach(d => jobs.push(['rent', d.data()]));
+            (await getDocs(collection(db, "advance_records"))).forEach(d => jobs.push(['advance', d.data()]));
+            for (const [type, record] of jobs) {
+                if (!record.invoiceId) continue;
+                (await writePublicReceipt(type, record, tenantNames.get(record.tenantId))) ? done++ : failed++;
+            }
+            alert(failed ? `Published ${done} receipt copies, ${failed} failed. Check the Firestore rules.` : `Published ${done} receipt copies successfully!`);
+        } catch (error) {
+            alert("Failed to publish receipt copies!");
+        } finally {
+            btnSyncReceipts.disabled = false;
+            btnSyncReceipts.innerText = "Publish copies for existing invoices";
+        }
     });
 }
 
@@ -392,12 +680,19 @@ async function loadTenants() {
     }
 
     try {
-        const querySnapshot = await getDocs(collection(db, "tenants"));
-        tenantTableBody.innerHTML = ""; 
+        const [querySnapshot, dues] = await Promise.all([
+            getDocs(collection(db, "tenants")),
+            fetchDueSummary().catch(() => new Map())
+        ]);
+        dueSummary = dues;
+        tenantCache.clear();
+        tenantTableBody.innerHTML = "";
         let totalTenants = 0; let totalRent = 0;
         querySnapshot.forEach((doc) => {
             const tenant = doc.data();
-            const tenantId = doc.id; 
+            const tenantId = doc.id;
+            tenantCache.set(tenantId, { id: tenantId, ...tenant });
+            const tenantDue = dueSummary.has(tenantId) ? dueSummary.get(tenantId).total : 0;
             const status = tenant.status || 'active';
             const isActive = status === 'active';
             if (isActive) { totalTenants++; totalRent += tenant.rent; }
@@ -416,11 +711,12 @@ async function loadTenants() {
                 </td>
                 <td>${tenant.phone} <br><small style="color: gray;">${safeEmail}</small></td>
                 <td>${safeNid || 'N/A'}</td>
-                <td>৳ ${tenant.rent}</td>
+                <td>৳ ${tenant.rent}${tenantDue > 0 ? `<br><small class="due-note">Due ৳ ${tenantDue}</small>` : ''}</td>
                 <td>
                     <button class="btn-view" data-id="${tenantId}" data-name="${tenant.name}" data-meter="${safeMeter}">History</button>
                     <button class="btn-edit" data-id="${tenantId}" data-name="${tenant.name}" data-phone="${tenant.phone}" data-email="${safeEmail}" data-nid="${safeNid}" data-rent="${tenant.rent}" data-meter="${safeMeter}">Edit</button>
                     <button class="btn-toggle-status" data-id="${tenantId}" data-status="${status}">${isActive ? 'Deactivate' : 'Activate'}</button>
+                    ${tenantDue > 0 ? `<button class="btn-remind" data-id="${tenantId}" title="Send due reminder SMS">Send due reminder</button>` : ''}
                 </td>
             `;
             tenantTableBody.appendChild(tr);
@@ -434,7 +730,12 @@ async function loadTenants() {
                 loadTenantHistory(e.target.getAttribute('data-id'), e.target.getAttribute('data-name'), e.target.getAttribute('data-meter')); 
             }); 
         });
-        document.querySelectorAll('.btn-toggle-status').forEach(button => { 
+        tenantTableBody.querySelectorAll('.btn-remind').forEach(button => {
+            button.addEventListener('click', () => {
+                remindTenant(button.getAttribute('data-id')).catch(() => alert("Failed to load tenant for the reminder!"));
+            });
+        });
+        document.querySelectorAll('.btn-toggle-status').forEach(button => {
             button.addEventListener('click', (e) => { 
                 toggleTenantStatus(e.target.getAttribute('data-id'), e.target.getAttribute('data-status')); 
             }); 
@@ -537,7 +838,8 @@ async function loadTenantHistory(tenantId, tenantName, tenantMeter) {
             allRecords.push(data);
         });
 
-        allRecords.sort((a, b) => b.timestamp - a.timestamp); 
+        allRecords.sort((a, b) => b.timestamp - a.timestamp);
+        historyRecordMap = new Map(allRecords.map(r => [r.recordId, r]));
 
         historyTableBody.innerHTML = ""; 
         if (allRecords.length === 0) { historyTableBody.innerHTML = "<tr><td colspan='6'>No rental or advance history found!</td></tr>"; return; }
@@ -555,6 +857,7 @@ async function loadTenantHistory(tenantId, tenantName, tenantMeter) {
             
             if (dueAmt > 0) {
                 actionButtons += `<button class="btn-pay-due" onclick="openDueModal('${record.recordId}', '${record.recordType}', ${dueAmt}, ${paidAmt})">Pay Due</button>`;
+                actionButtons += `<button class="btn-remind" onclick="sendDueReminder('${record.recordId}')" title="Send due reminder SMS">Send due reminder</button>`;
             }
 
             const tr = document.createElement('tr');
@@ -606,6 +909,9 @@ if(dueForm) {
         const newDue = currentDue - payAmount;
         const newPaid = currentPaid + payAmount;
         const collectionName = recordType === 'rent' ? 'rent_records' : 'advance_records';
+        // keep what the SMS needs before the history list reloads
+        const record = historyRecordMap.get(recordId);
+        const historyTenant = window.currentHistoryTenant;
 
         try {
             if(recordType === 'rent') {
@@ -615,11 +921,20 @@ if(dueForm) {
             }
             alert("Due payment updated successfully!");
             dueModal.classList.add('hidden');
-            
+
             if (window.currentHistoryTenant) {
                 loadTenantHistory(window.currentHistoryTenant.id, window.currentHistoryTenant.name, window.currentHistoryTenant.meter);
             }
-        } catch(error) { alert("Failed to update due!"); } finally { submitBtn.innerText = "Update Payment"; }
+
+            if (record && historyTenant) {
+                const updated = recordType === 'rent'
+                    ? { ...record, paidAmount: newPaid, dueAmount: newDue }
+                    : { ...record, advanceAmount: newPaid, dueAmount: newDue };
+                writePublicReceipt(recordType, updated, historyTenant.name);
+                const tenant = await getTenantInfo(historyTenant.id).catch(() => null);
+                offerPaymentSms('payDue', tenant, { invoice: record.invoiceId, rentMonth: record.rentMonth, paid: payAmount, due: newDue });
+            }
+        } catch(error) { alert("Failed to update due!"); } finally { submitBtn.innerText = "Record payment"; }
     });
 }
 
@@ -667,7 +982,7 @@ window.printInvoice = function(invoiceNo, month, paidAmount, gasBillAmt, dueAmou
         }
     }
 
-    const qrUrl = `https://tenant-record-three.vercel.app/receipt.html?inv=${invoiceNo}`;
+    const qrUrl = receiptUrl(invoiceNo); // same URL the SMS {link} uses (sms.js)
     document.getElementById('qr-code-img').src = `https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${encodeURIComponent(qrUrl)}`;
 
     setTimeout(() => { window.print(); }, 500);
@@ -722,19 +1037,24 @@ if (rentForm) {
         const randomNum = Math.floor(1000 + Math.random() * 9000); 
         const generatedInvoiceId = `INV-${year}-${randomNum}`;
         try {
-            await addDoc(collection(db, "rent_records"), { 
-                tenantId: tenantId, 
-                invoiceId: generatedInvoiceId, 
-                rentMonth: rentMonth, 
-                paidAmount: Number(paidAmount), 
+            const rentRecord = {
+                tenantId: tenantId,
+                invoiceId: generatedInvoiceId,
+                rentMonth: rentMonth,
+                paidAmount: Number(paidAmount),
                 gasBill: gasAmount,
-                dueAmount: Number(dueAmount), 
-                paymentDate: new Date().toLocaleDateString(), 
-                timestamp: new Date() 
-            });
+                dueAmount: Number(dueAmount),
+                paymentDate: new Date().toLocaleDateString(),
+                timestamp: new Date()
+            };
+            await addDoc(collection(db, "rent_records"), rentRecord);
             alert(`Rent saved successfully! Invoice No: ${generatedInvoiceId}`);
-            rentForm.reset(); 
-        } catch (error) {} finally { submitBtn.innerText = "Save Rent Record"; }
+            rentForm.reset();
+
+            const tenant = await getTenantInfo(tenantId).catch(() => null);
+            writePublicReceipt('rent', rentRecord, tenant && tenant.name);
+            offerPaymentSms('rent', tenant, { invoice: generatedInvoiceId, rentMonth, paid: rentRecord.paidAmount, due: rentRecord.dueAmount });
+        } catch (error) { alert("Failed to save rent record!"); } finally { submitBtn.innerText = "Save rent record"; }
     });
 }
 
@@ -755,16 +1075,21 @@ if (advanceForm) {
         const generatedInvoiceId = `ADV-${year}-${randomNum}`;
 
         try {
-            await addDoc(collection(db, "advance_records"), { 
-                tenantId: tenantId, 
+            const advanceRecord = {
+                tenantId: tenantId,
                 invoiceId: generatedInvoiceId,
-                advanceAmount: Number(advanceAmount), 
+                advanceAmount: Number(advanceAmount),
                 dueAmount: Number(advanceDue),
-                paymentDate: new Date().toLocaleDateString(), 
-                timestamp: new Date() 
-            });
+                paymentDate: new Date().toLocaleDateString(),
+                timestamp: new Date()
+            };
+            await addDoc(collection(db, "advance_records"), advanceRecord);
             alert(`Advance saved successfully! Invoice No: ${generatedInvoiceId}`);
-            advanceForm.reset(); 
-        } catch (error) {} finally { submitBtn.innerText = "Save Advance Record"; }
+            advanceForm.reset();
+
+            const tenant = await getTenantInfo(tenantId).catch(() => null);
+            writePublicReceipt('advance', advanceRecord, tenant && tenant.name);
+            offerPaymentSms('advance', tenant, { invoice: generatedInvoiceId, paid: advanceRecord.advanceAmount, due: advanceRecord.dueAmount });
+        } catch (error) { alert("Failed to save advance record!"); } finally { submitBtn.innerText = "Save advance record"; }
     });
 }
