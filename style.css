@@ -477,7 +477,7 @@ input[type="number"]::-webkit-inner-spin-button { opacity: .3; }
 .amt-zero { color: var(--muted) !important; font-family: var(--mono); }
 
 /* Table action buttons — one neutral style, meaning shown by text color only */
-.btn-view, .btn-print, .btn-toggle-status, .btn-edit, .btn-pay-due {
+.btn-view, .btn-print, .btn-toggle-status, .btn-edit, .btn-pay-due, .btn-remind {
     height: 28px;
     padding: 0 10px;
     margin: 2px 4px 2px 0;
@@ -493,6 +493,9 @@ input[type="number"]::-webkit-inner-spin-button { opacity: .3; }
 .btn-pay-due { color: var(--warning); border-color: rgba(212,166,78,.28); }
 .btn-pay-due:hover { background: var(--warning-soft); }
 .btn-toggle-status { color: var(--danger); border-color: rgba(224,122,115,.24); }
+.btn-remind { color: var(--info); border-color: rgba(138,164,200,.28); }
+.btn-remind:hover { background: rgba(138,164,200,.12); }
+.due-note { color: var(--danger) !important; }
 .btn-toggle-status:hover { background: var(--danger-soft); }
 button:disabled { opacity: .4 !important; cursor: not-allowed !important; transform: none !important; }
 
@@ -629,6 +632,188 @@ button:disabled { opacity: .4 !important; cursor: not-allowed !important; transf
 
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+/* =====================================================
+   SMS: shared bits
+   ===================================================== */
+textarea {
+    width: 100%;
+    min-height: 80px;
+    padding: 10px 12px;
+    border-radius: var(--r-control);
+    border: 1px solid var(--line-2);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit; font-size: 14px; line-height: 1.6;
+    resize: vertical;
+    transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+textarea::placeholder { color: var(--muted); }
+textarea:hover { border-color: rgba(237,238,240,.22); }
+textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(95, 185, 138, .16); }
+
+a.btn { text-decoration: none; }
+.btn.is-disabled { opacity: .4; cursor: not-allowed; }
+.btn.is-disabled:active { transform: none; }
+.btn-inline { width: auto; }
+button.close-btn { border: none; font-family: inherit; }
+
+.field-hint { margin-top: 6px; font-size: 12px; color: var(--muted); }
+code {
+    font-family: var(--mono); font-size: 12px;
+    padding: 1px 4px; border-radius: 4px;
+    background: var(--raised-2); color: var(--text-2);
+}
+
+.sms-counter { margin-top: 6px; font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sms-counter.warn { color: var(--warning); }
+
+.sms-note {
+    margin-bottom: 16px;
+    padding: 8px 12px;
+    border-radius: var(--r-control);
+    font-size: 13px;
+    background: var(--raised); border: 1px solid var(--line); color: var(--text-2);
+}
+.sms-note.warn { background: var(--warning-soft); border-color: rgba(212,166,78,.28); color: var(--warning); }
+
+/* Settings sub-blocks */
+.settings-sub { margin: 8px 0 24px; padding-top: 20px; border-top: 1px solid var(--line); }
+.settings-sub h3 { font-size: 14px; font-weight: 600; }
+.settings-sub > .muted { font-size: 13px; margin-bottom: 16px; line-height: 1.7; }
+#settings-form + .settings-sub { margin: 24px 0 0; }
+
+/* =====================================================
+   SMS card (after a payment / reminder)
+   ===================================================== */
+.sms-card { max-width: 520px; }
+.sms-recipient {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
+    padding: 12px 16px; margin-bottom: 16px;
+    border-radius: 10px; background: var(--raised); border: 1px solid var(--line);
+}
+.sms-recipient span { display: block; font-size: 12px; color: var(--muted); }
+.sms-recipient strong { display: block; font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
+.sms-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.sms-actions #sms-open { grid-column: 1 / -1; }
+.sms-opened-hint { display: none; }
+#sms-modal.is-opened .sms-opened-hint { display: block; color: var(--accent); }
+
+/* =====================================================
+   Send SMS / Notice page
+   ===================================================== */
+.sms-page { display: grid; gap: 16px; max-width: 880px; }
+
+.seg-group { border: none; margin-bottom: 16px; }
+.seg-group legend { font-size: 13px; font-weight: 500; color: var(--text-2); margin-bottom: 8px; }
+.seg {
+    display: inline-flex; flex-wrap: wrap; gap: 4px;
+    padding: 4px; border-radius: 10px;
+    background: var(--bg); border: 1px solid var(--line-2);
+}
+.seg label { position: relative; cursor: pointer; }
+.seg input { position: absolute; opacity: 0; width: 0; height: 0; }
+.seg span {
+    display: block; padding: 6px 12px; border-radius: 6px;
+    font-size: 13px; font-weight: 500; color: var(--text-2);
+    transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.seg label:hover span { color: var(--text); }
+.seg input:checked + span { background: var(--raised-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); }
+.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.chip-row, .check-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.chip-btn {
+    height: 28px; padding: 0 10px;
+    border-radius: 6px; border: 1px solid var(--line-2);
+    background: transparent; color: var(--text-2);
+    font: inherit; font-size: 12px; font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.chip-btn:hover { background: var(--raised-2); color: var(--text); }
+.chip-btn[aria-pressed="true"] { color: var(--accent); border-color: rgba(95,185,138,.4); background: var(--accent-soft); }
+.check-count { margin-left: auto; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+
+.check-list {
+    max-height: 280px; overflow-y: auto;
+    border: 1px solid var(--line); border-radius: var(--r-card);
+}
+.check-row {
+    display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
+    transition: background-color var(--fast) var(--ease);
+}
+.check-row:last-child { border-bottom: none; }
+.check-row:hover { background: rgba(237,238,240,.025); }
+.check-row input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+.check-row.is-inactive .check-name { color: var(--muted); }
+.check-name { color: var(--text); font-weight: 500; }
+.check-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.check-meta.bad { color: var(--danger); }
+
+/* Queue */
+.queue-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sms-queue { list-style: none; margin-top: 12px; border: 1px solid var(--line); border-radius: var(--r-card); }
+.q-row {
+    display: grid; grid-template-columns: 28px 1fr auto auto; align-items: center; gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    transition: background-color var(--fast) var(--ease);
+}
+.q-row:last-child { border-bottom: none; }
+.q-row.is-next { background: rgba(95,185,138,.05); box-shadow: inset 2px 0 0 var(--accent); }
+.q-idx { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.q-who strong { display: block; color: var(--text); font-weight: 500; }
+.q-num { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.q-num.bad { font-family: var(--font); color: var(--danger); }
+.q-status { font-size: 12px; font-weight: 500; color: var(--text-2); }
+.q-row.is-opened .q-status { color: var(--accent); }
+.q-row.is-invalid .q-status { color: var(--danger); }
+.btn-sms-send {
+    display: inline-flex; align-items: center;
+    height: 28px; padding: 0 12px;
+    border-radius: 6px; border: 1px solid var(--line-2);
+    font-size: 12px; font-weight: 500;
+    color: var(--text); text-decoration: none;
+    transition: background-color var(--fast) var(--ease);
+}
+.btn-sms-send:hover { background: var(--raised-2); }
+.q-row.is-next .btn-sms-send { background: var(--text); color: #121315; border-color: var(--text); }
+.btn-sms-send.is-disabled { opacity: .4; cursor: not-allowed; }
+
+/* History */
+.sms-history { list-style: none; display: grid; gap: 8px; }
+.history-empty { padding: 16px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--line-2); border-radius: var(--r-card); }
+.history-item { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--bg); }
+.history-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.history-top strong { color: var(--text); font-weight: 500; }
+.history-num { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.history-time { margin-left: auto; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.history-msg {
+    margin-top: 6px; font-size: 13px; color: var(--text-2); white-space: pre-line;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.history-foot { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.type-badge { padding: 2px 6px; border-radius: 4px; font-family: var(--mono); font-size: 11px; font-weight: 500; background: var(--raised-2); color: var(--text-2); }
+.type-payment, .type-advance, .type-due { background: var(--accent-soft); color: var(--accent); }
+.type-reminder { background: var(--warning-soft); color: var(--warning); }
+.type-announcement { background: rgba(138,164,200,.14); color: var(--info); }
+
+@media (max-width: 720px) {
+    .sms-recipient { grid-template-columns: 1fr; }
+    .sms-actions { grid-template-columns: 1fr; }
+    .queue-actions, .queue-actions .btn { width: 100%; }
+    .q-row { grid-template-columns: 1fr auto; }
+    .q-idx { display: none; }
+    .q-status { grid-column: 1; grid-row: 2; }
+    .btn-sms-send { grid-column: 2; grid-row: 1 / span 2; }
+    .seg { display: flex; }
+    .seg label { flex: 1; text-align: center; }
+    .history-time { margin-left: 0; width: 100%; }
 }
 
 /* =====================================================
