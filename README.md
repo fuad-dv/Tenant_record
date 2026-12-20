@@ -179,7 +179,7 @@ Payment saved ──► "Send SMS to tenant" card (editable Bangla text)
 | `{month}` | Rent month in English, e.g. `December 2026` (from `YYYY-MM`, no timezone shift) |
 | `{paid}`, `{due}` | English digits with thousands separators, e.g. `12,000` |
 | `{dueLine}` | ` বকেয়া: {due} টাকা।` when something is still due, otherwise nothing |
-| `{invoice}` | `INV-YYYY-XXXX` or `ADV-YYYY-XXXX` |
+| `{invoice}` | e.g. `INV-2026-7KQ2MX9D` or `ADV-2026-…` (older invoices keep the 4-digit format) |
 | `{link}` | Receipt URL, from the same helper as the QR code (`receiptUrl()` in `sms.js`) |
 | `{contact}` | **Contact number** from Settings (default `+8801911336245`) |
 | `{name}`, `{property}` | Tenant name, property name |
@@ -392,7 +392,7 @@ A second issue is that `isAdmin()` only checked that the user signed in with a p
    After step 2, `tenants`, `rent_records`, `advance_records` and `sms_logs` are admin-only. The receipt page reads only `public_receipts/<invoice>`, which holds the tenant name and amounts. Guest mode keeps working because it uses demo data and only reads `settings/config`.
 3. **Also check:** in Firebase console → Authentication → Settings, turn off user sign-up if your project shows that option, so nobody else can create an email/password account.
 
-**What's left after step 2.** Invoice IDs are short (`INV-2026-` plus 4 digits), so someone could guess IDs and see a tenant's name and amounts on the receipt page. Phone numbers and NIDs aren't exposed this way. To close it, invoice links would need a random token, which would change the QR and SMS link format.
+**Invoice IDs.** New invoices get 8 random characters (`INV-2026-7KQ2MX9D`), from `crypto.getRandomValues`. The old 4-digit IDs (`INV-2026-1234`) had only 9,000 options a year, so two invoices could get the same ID (about a 42% chance by 100 invoices) and one public receipt copy would overwrite the other; they were also easy to guess. Old invoices keep their IDs, and their links still work.
 
 ## License
 
