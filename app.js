@@ -547,6 +547,34 @@ initSms({
 });
 
 /* =====================================================
+   Invoice IDs: INV-2026-7KQ2MX9D / ADV-2026-...
+   8 random characters from a 32-letter alphabet (no 0/O/1/I), so about
+   1 trillion possible IDs per year: collisions are practically impossible and
+   IDs can't be guessed from the public receipt page.
+   ===================================================== */
+const INVOICE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // 32 chars, so byte & 31 is unbiased
+
+function randomInvoiceToken(length = 8) {
+    const bytes = crypto.getRandomValues(new Uint8Array(length));
+    return Array.from(bytes, b => INVOICE_ALPHABET[b & 31]).join('');
+}
+
+// Extra guard: skip an ID that already has a public receipt copy
+async function newInvoiceId(prefix) {
+    const year = new Date().getFullYear();
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const id = `${prefix}-${year}-${randomInvoiceToken()}`;
+        try {
+            const existing = await getDoc(doc(db, "public_receipts", id));
+            if (!existing.exists()) return id;
+        } catch (error) {
+            return id; // the check is optional; the random part alone is enough
+        }
+    }
+    return `${prefix}-${year}-${randomInvoiceToken(10)}`;
+}
+
+/* =====================================================
    Public receipt copies (optional security step, see README)
    public_receipts/{invoiceId} holds only what receipt.html shows:
    tenant name and amounts, never phone, NID or tenantId.
@@ -1033,9 +1061,7 @@ if (rentForm) {
 
         if (!tenantId) { alert("Please select a tenant!"); submitBtn.innerText = "Save Rent Record"; return; }
 
-        const year = new Date().getFullYear();
-        const randomNum = Math.floor(1000 + Math.random() * 9000); 
-        const generatedInvoiceId = `INV-${year}-${randomNum}`;
+        const generatedInvoiceId = await newInvoiceId('INV');
         try {
             const rentRecord = {
                 tenantId: tenantId,
@@ -1070,9 +1096,7 @@ if (advanceForm) {
 
         if (!tenantId) { alert("Please select a tenant!"); submitBtn.innerText = "Save Advance Record"; return; }
 
-        const year = new Date().getFullYear();
-        const randomNum = Math.floor(1000 + Math.random() * 9000); 
-        const generatedInvoiceId = `ADV-${year}-${randomNum}`;
+        const generatedInvoiceId = await newInvoiceId('ADV');
 
         try {
             const advanceRecord = {
